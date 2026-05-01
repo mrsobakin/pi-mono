@@ -272,6 +272,12 @@ export interface ExtensionUIContext {
 
 	/** Set tool output expansion state. */
 	setToolsExpanded(expanded: boolean): void;
+
+	/** Set the minimum interval between TUI renders in milliseconds. Default: 16ms. */
+	setMinRenderInterval(ms: number): void;
+
+	/** Get the minimum interval between TUI renders in milliseconds. */
+	getMinRenderInterval(): number;
 }
 
 // ============================================================================

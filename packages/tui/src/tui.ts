@@ -227,7 +227,7 @@ export class TUI extends Container {
 	private renderRequested = false;
 	private renderTimer: NodeJS.Timeout | undefined;
 	private lastRenderAt = 0;
-	private static readonly MIN_RENDER_INTERVAL_MS = 16;
+	private minRenderIntervalMs = 16;
 	private cursorRow = 0; // Logical cursor row (end of rendered content)
 	private hardwareCursorRow = 0; // Actual terminal cursor row (may differ due to IME positioning)
 	private showHardwareCursor = process.env.PI_HARDWARE_CURSOR === "1";
@@ -283,6 +283,22 @@ export class TUI extends Container {
 	 */
 	setClearOnShrink(enabled: boolean): void {
 		this.clearOnShrink = enabled;
+	}
+
+	getMinRenderInterval(): number {
+		return this.minRenderIntervalMs;
+	}
+
+	setMinRenderInterval(ms: number): void {
+		const oldInterval = this.minRenderIntervalMs;
+		this.minRenderIntervalMs = Math.max(0, ms);
+
+		// Reschedule render to update delay and prevent stalling.
+		if (ms < oldInterval && this.renderTimer) {
+			clearTimeout(this.renderTimer);
+			this.renderTimer = undefined;
+			this.scheduleRender();
+		}
 	}
 
 	setFocus(component: Component | null): void {
@@ -503,7 +519,7 @@ export class TUI extends Container {
 			return;
 		}
 		const elapsed = performance.now() - this.lastRenderAt;
-		const delay = Math.max(0, TUI.MIN_RENDER_INTERVAL_MS - elapsed);
+		const delay = Math.max(0, this.minRenderIntervalMs - elapsed);
 		this.renderTimer = setTimeout(() => {
 			this.renderTimer = undefined;
 			if (this.stopped || !this.renderRequested) {
