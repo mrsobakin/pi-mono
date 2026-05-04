@@ -32,6 +32,15 @@ export interface Keybindings {
 	"tui.input.submit": true;
 	"tui.input.tab": true;
 	"tui.input.copy": true;
+	// Scroll container actions
+	"tui.scroll.pageUp": true;
+	"tui.scroll.pageDown": true;
+	"tui.scroll.top": true;
+	"tui.scroll.bottom": true;
+	"tui.scroll.halfPageUp": true;
+	"tui.scroll.halfPageDown": true;
+	"tui.scroll.lineUp": true;
+	"tui.scroll.lineDown": true;
 	// Generic selection actions
 	"tui.select.up": true;
 	"tui.select.down": true;
@@ -119,6 +128,14 @@ export const TUI_KEYBINDINGS = {
 	"tui.input.submit": { defaultKeys: "enter", description: "Submit input" },
 	"tui.input.tab": { defaultKeys: "tab", description: "Tab / autocomplete" },
 	"tui.input.copy": { defaultKeys: "ctrl+c", description: "Copy selection" },
+	"tui.scroll.pageUp": { defaultKeys: "pageUp", description: "Scroll up one page" },
+	"tui.scroll.pageDown": { defaultKeys: "pageDown", description: "Scroll down one page" },
+	"tui.scroll.top": { defaultKeys: "home", description: "Scroll to top" },
+	"tui.scroll.bottom": { defaultKeys: "end", description: "Scroll to bottom" },
+	"tui.scroll.halfPageUp": { defaultKeys: "ctrl+u", description: "Scroll up half a page" },
+	"tui.scroll.halfPageDown": { defaultKeys: "ctrl+d", description: "Scroll down half a page" },
+	"tui.scroll.lineUp": { defaultKeys: [], description: "Scroll up one line" },
+	"tui.scroll.lineDown": { defaultKeys: [], description: "Scroll down one line" },
 	"tui.select.up": { defaultKeys: "up", description: "Move selection up" },
 	"tui.select.down": { defaultKeys: "down", description: "Move selection down" },
 	"tui.select.pageUp": { defaultKeys: "pageUp", description: "Selection page up" },

@@ -257,6 +257,11 @@ export interface InteractiveModeOptions {
 	verbose?: boolean;
 }
 
+function isTruthyEnvFlag(value: string | undefined): boolean {
+	if (!value) return false;
+	return value === "1" || value.toLowerCase() === "true" || value.toLowerCase() === "yes";
+}
+
 export class InteractiveMode {
 	private runtimeHost: AgentSessionRuntime;
 	private ui: TUI;
@@ -390,7 +395,12 @@ export class InteractiveMode {
 			await this.rebindCurrentSession();
 		});
 		this.version = VERSION;
-		this.ui = new TUI(new ProcessTerminal(), this.settingsManager.getShowHardwareCursor());
+		const useAltbuf = isTruthyEnvFlag(process.env.PI_TUI_ALTBUF);
+		this.ui = new TUI(
+			new ProcessTerminal(),
+			useAltbuf ? false : this.settingsManager.getShowHardwareCursor(),
+			useAltbuf ? "altbuf" : "scrollback",
+		);
 		this.ui.setClearOnShrink(this.settingsManager.getClearOnShrink());
 		this.headerContainer = new Container();
 		this.chatContainer = new Container();
@@ -618,7 +628,7 @@ export class InteractiveMode {
 		}
 
 		// Add header container as first child
-		this.ui.addChild(this.headerContainer);
+		this.ui.addHeader(this.headerContainer);
 
 		// Add header with keybindings from config (unless silenced)
 		if (this.options.verbose || !this.settingsManager.getQuietStartup()) {
@@ -682,13 +692,13 @@ export class InteractiveMode {
 		}
 
 		this.ui.addChild(this.chatContainer);
-		this.ui.addChild(this.pendingMessagesContainer);
-		this.ui.addChild(this.statusContainer);
+		this.ui.addFooter(this.pendingMessagesContainer);
+		this.ui.addFooter(this.statusContainer);
 		this.renderWidgets(); // Initialize with default spacer
-		this.ui.addChild(this.widgetContainerAbove);
-		this.ui.addChild(this.editorContainer);
-		this.ui.addChild(this.widgetContainerBelow);
-		this.ui.addChild(this.footer);
+		this.ui.addFooter(this.widgetContainerAbove);
+		this.ui.addFooter(this.editorContainer);
+		this.ui.addFooter(this.widgetContainerBelow);
+		this.ui.addFooter(this.footer);
 		this.ui.setFocus(this.editor);
 
 		this.setupKeyHandlers();
@@ -1900,21 +1910,19 @@ export class InteractiveMode {
 			this.customFooter.dispose();
 		}
 
-		// Remove current footer from UI
+		// Remove the currently active footer
 		if (this.customFooter) {
-			this.ui.removeChild(this.customFooter);
+			this.ui.removeFooter(this.customFooter);
 		} else {
-			this.ui.removeChild(this.footer);
+			this.ui.removeFooter(this.footer);
 		}
 
 		if (factory) {
-			// Create and add custom footer, passing the data provider
 			this.customFooter = factory(this.ui, theme, this.footerDataProvider);
-			this.ui.addChild(this.customFooter);
+			this.ui.addFooter(this.customFooter);
 		} else {
-			// Restore built-in footer
 			this.customFooter = undefined;
-			this.ui.addChild(this.footer);
+			this.ui.addFooter(this.footer);
 		}
 
 		this.ui.requestRender();

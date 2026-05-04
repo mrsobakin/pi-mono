@@ -6,7 +6,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
+import { Container } from "./container.ts";
 import { isKeyRelease, matchesKey } from "./keys.ts";
+import { parseSgrMouseEvent, SGR_MOUSE_DISABLE, SGR_MOUSE_ENABLE } from "./mouse.ts";
+import { ScrollContainer } from "./scroll-container.ts";
 import type { Terminal } from "./terminal.ts";
 import { deleteKittyImage, getCapabilities, isImageLine, setCellDimensions } from "./terminal-image.ts";
 import { extractSegments, normalizeTerminalOutput, sliceByColumn, sliceWithWidth, visibleWidth } from "./utils.ts";
@@ -195,48 +198,9 @@ export interface OverlayHandle {
 }
 
 /**
- * Container - a component that contains other components
- */
-export class Container implements Component {
-	children: Component[] = [];
-
-	addChild(component: Component): void {
-		this.children.push(component);
-	}
-
-	removeChild(component: Component): void {
-		const index = this.children.indexOf(component);
-		if (index !== -1) {
-			this.children.splice(index, 1);
-		}
-	}
-
-	clear(): void {
-		this.children = [];
-	}
-
-	invalidate(): void {
-		for (const child of this.children) {
-			child.invalidate?.();
-		}
-	}
-
-	render(width: number): string[] {
-		const lines: string[] = [];
-		for (const child of this.children) {
-			const childLines = child.render(width);
-			for (const line of childLines) {
-				lines.push(line);
-			}
-		}
-		return lines;
-	}
-}
-
-/**
  * TUI - Main class for managing terminal UI with differential rendering
  */
-export class TUI extends Container {
+export class TUI implements Component {
 	public terminal: Terminal;
 	private previousLines: string[] = [];
 	private previousKittyImageIds = new Set<number>();
@@ -260,6 +224,20 @@ export class TUI extends Container {
 	private fullRedrawCount = 0;
 	private stopped = false;
 
+	// Mode
+	private mode: "scrollback" | "altbuf" = "scrollback";
+
+	// Zones: header (top), child (scrollable), footer (bottom)
+	private _headerZone = new Container();
+	private _childZone: Container = new Container();
+	private _footerZone = new Container();
+	// In altbuf mode, _childZone is a ScrollContainer (created in constructor)
+
+	// Alt-buffer display state for differential flushing
+	private displayedLines: string[] = [];
+	private displayWidth = 0;
+	private displayHeight = 0;
+
 	// Overlay stack for modal components rendered on top of base content
 	private focusOrderCounter = 0;
 	private overlayStack: {
@@ -270,9 +248,12 @@ export class TUI extends Container {
 		focusOrder: number;
 	}[] = [];
 
-	constructor(terminal: Terminal, showHardwareCursor?: boolean) {
-		super();
+	constructor(terminal: Terminal, showHardwareCursor?: boolean, mode: "scrollback" | "altbuf" = "scrollback") {
 		this.terminal = terminal;
+		this.mode = mode;
+		if (mode === "altbuf") {
+			this._childZone = new ScrollContainer();
+		}
 		if (showHardwareCursor !== undefined) {
 			this.showHardwareCursor = showHardwareCursor;
 		}
@@ -287,6 +268,7 @@ export class TUI extends Container {
 	}
 
 	setShowHardwareCursor(enabled: boolean): void {
+		if (this.mode === "altbuf") return;
 		if (this.showHardwareCursor === enabled) return;
 		this.showHardwareCursor = enabled;
 		if (!enabled) {
@@ -305,7 +287,65 @@ export class TUI extends Container {
 	 * When false, empty rows remain (reduces redraws on slower terminals).
 	 */
 	setClearOnShrink(enabled: boolean): void {
+		if (this.mode === "altbuf") return;
 		this.clearOnShrink = enabled;
+	}
+
+	// =========================================================================
+	// Zone Management
+	// =========================================================================
+
+	get children(): Component[] {
+		return this._childZone.children;
+	}
+
+	addHeader(component: Component): void {
+		this._headerZone.addChild(component);
+		this.requestRender();
+	}
+
+	removeHeader(component: Component): void {
+		this._headerZone.removeChild(component);
+		this.requestRender();
+	}
+
+	addChild(component: Component): void {
+		this._childZone.addChild(component);
+		this.requestRender();
+	}
+
+	removeChild(component: Component): void {
+		this._childZone.removeChild(component);
+		this.requestRender();
+	}
+
+	addFooter(component: Component): void {
+		this._footerZone.addChild(component);
+		this.requestRender();
+	}
+
+	removeFooter(component: Component): void {
+		this._footerZone.removeChild(component);
+		this.requestRender();
+	}
+
+	clear(): void {
+		this._headerZone.clear();
+		this._childZone.clear();
+		this._footerZone.clear();
+		this.requestRender();
+	}
+
+	// =========================================================================
+	// Mouse (altbuf mode)
+	// =========================================================================
+
+	enableMouse(): void {
+		this.terminal.write(SGR_MOUSE_ENABLE);
+	}
+
+	disableMouse(): void {
+		this.terminal.write(SGR_MOUSE_DISABLE);
 	}
 
 	setFocus(component: Component | null): void {
@@ -433,19 +473,45 @@ export class TUI extends Container {
 		return undefined;
 	}
 
-	override invalidate(): void {
-		super.invalidate();
+	invalidate(): void {
+		this._headerZone.invalidate();
+		this._childZone.invalidate();
+		this._footerZone.invalidate();
+		this.displayedLines = [];
 		for (const overlay of this.overlayStack) overlay.component.invalidate?.();
+	}
+
+	render(width: number): string[] {
+		const lines: string[] = [];
+		lines.push(...this._headerZone.render(width));
+		lines.push(...this._childZone.render(width));
+		lines.push(...this._footerZone.render(width));
+		return lines;
 	}
 
 	start(): void {
 		this.stopped = false;
+
+		if (this.mode === "altbuf") {
+			// Enter alternate screen buffer
+			this.terminal.write("\x1b[?1049h");
+			this.terminal.write("\x1b[2J\x1b[H");
+		}
+
 		this.terminal.start(
 			(data) => this.handleInput(data),
 			() => this.requestRender(),
 		);
 		this.terminal.hideCursor();
-		this.queryCellSize();
+
+		if (this.mode === "scrollback") {
+			this.queryCellSize();
+		} else {
+			// Forget previous display state for altbuf mode
+			this.displayedLines = [];
+			this.enableMouse();
+		}
+
 		this.requestRender();
 	}
 
@@ -476,6 +542,16 @@ export class TUI extends Container {
 			clearTimeout(this.renderTimer);
 			this.renderTimer = undefined;
 		}
+
+		if (this.mode === "altbuf") {
+			this.disableMouse();
+			this.terminal.showCursor();
+			// Exit alternate screen buffer
+			this.terminal.write("\x1b[?1049l");
+			this.terminal.stop();
+			return;
+		}
+
 		// Move cursor to the end of the content to prevent overwriting/artifacts on exit
 		if (this.previousLines.length > 0) {
 			const targetRow = this.previousLines.length; // Line after the last content
@@ -495,6 +571,7 @@ export class TUI extends Container {
 	requestRender(force = false): void {
 		if (force) {
 			this.previousLines = [];
+			this.displayedLines = [];
 			this.previousWidth = -1; // -1 triggers widthChanged, forcing a full clear
 			this.previousHeight = -1; // -1 triggers heightChanged, forcing a full clear
 			this.cursorRow = 0;
@@ -541,23 +618,25 @@ export class TUI extends Container {
 		}, delay);
 	}
 
-	private handleInput(data: string): void {
-		if (this.inputListeners.size > 0) {
-			let current = data;
-			for (const listener of this.inputListeners) {
-				const result = listener(current);
-				if (result?.consume) {
-					return;
-				}
-				if (result?.data !== undefined) {
-					current = result.data;
-				}
-			}
-			if (current.length === 0) {
-				return;
-			}
-			data = current;
+	/**
+	 * Run the input listeners chain.
+	 * @returns Processed data string, or null if the chain consumed the input.
+	 */
+	private processInputListeners(data: string): string | null {
+		if (this.inputListeners.size === 0) return data;
+		let current = data;
+		for (const listener of this.inputListeners) {
+			const result = listener(current);
+			if (result?.consume) return null;
+			if (result?.data !== undefined) current = result.data;
 		}
+		return current.length === 0 ? null : current;
+	}
+
+	handleInput(data: string): void {
+		const processed = this.processInputListeners(data);
+		if (!processed) return;
+		data = processed;
 
 		// Consume terminal cell size responses without blocking unrelated input.
 		if (this.consumeCellSizeResponse(data)) {
@@ -568,6 +647,21 @@ export class TUI extends Container {
 		if (matchesKey(data, "shift+ctrl+d") && this.onDebug) {
 			this.onDebug();
 			return;
+		}
+
+		// Altbuf mode: try scroll container mouse/keyboard input first
+		if (this.mode === "altbuf" && !this.isAltbufOverlayFocused()) {
+			const scroller = this._childZone as ScrollContainer;
+			const mouseEvent = parseSgrMouseEvent(data);
+			if (mouseEvent) {
+				scroller.handleMouseEvent(mouseEvent);
+				this.requestRender();
+				return;
+			}
+			if (scroller.handleInput(data)) {
+				this.requestRender();
+				return;
+			}
 		}
 
 		// If focused component is an overlay, verify it's still visible
@@ -594,6 +688,10 @@ export class TUI extends Container {
 			this.focusedComponent.handleInput(data);
 			this.requestRender();
 		}
+	}
+
+	private isAltbufOverlayFocused(): boolean {
+		return this.overlayStack.some((o) => o.component === this.focusedComponent);
 	}
 
 	private consumeCellSizeResponse(data: string): boolean {
@@ -952,6 +1050,12 @@ export class TUI extends Container {
 
 	private doRender(): void {
 		if (this.stopped) return;
+
+		if (this.mode === "altbuf") {
+			this.doRenderAltbuf();
+			return;
+		}
+
 		const width = this.terminal.columns;
 		const height = this.terminal.rows;
 		const widthChanged = this.previousWidth !== 0 && this.previousWidth !== width;
@@ -1277,6 +1381,135 @@ export class TUI extends Container {
 		this.previousKittyImageIds = this.collectKittyImageIds(newLines);
 		this.previousWidth = width;
 		this.previousHeight = height;
+	}
+
+	// =========================================================================
+	// Altbuf rendering
+	// =========================================================================
+
+	/**
+	 * Render into the alternate screen buffer with zone-based layout.
+	 *
+	 * Layout zones (top to bottom):
+	 *   header   - fixed top zone
+	 *   child    - scrollable content zone (wrapped in ScrollContainer)
+	 *   footer   - fixed bottom zone
+	 */
+	private doRenderAltbuf(): void {
+		const width = this.terminal.columns;
+		const height = this.terminal.rows;
+		if (width <= 0 || height <= 0) return;
+
+		// 1. Render fixed-height parts
+		const headerLines = this._headerZone.render(width);
+		const headerH = Math.min(headerLines.length, height);
+
+		const footerLines = this._footerZone.render(width);
+		const footerH = Math.min(footerLines.length, height - headerH);
+
+		const childH = Math.max(0, height - headerH - footerH);
+
+		// 2. Render ScrollContainer
+		let childLines: string[] = [];
+		let scrollAnsi = "";
+		if (childH > 0) {
+			const scroller = this._childZone as ScrollContainer;
+			const scrollerY = headerH + 1;
+			const { lines, scroll } = scroller.renderViewport(width, childH, scrollerY);
+			childLines = lines;
+
+			if (scroll) {
+				scrollAnsi = scroll.ansi;
+				const { delta } = scroll;
+				const absDelta = Math.abs(delta);
+				const regionEnd = headerH + childH;
+				if (delta > 0) {
+					this.displayedLines.copyWithin(headerH, headerH + absDelta, regionEnd);
+					this.displayedLines.fill("", regionEnd - absDelta, regionEnd);
+				} else {
+					this.displayedLines.copyWithin(headerH + absDelta, headerH, regionEnd - absDelta);
+					this.displayedLines.fill("", headerH, headerH + absDelta);
+				}
+			}
+		}
+
+		// 3. Assemble all rows into a flat line buffer (top to bottom)
+		let allLines: string[] = [];
+
+		for (let i = 0; i < headerH; i++) allLines.push(headerLines[i]!);
+		for (const line of childLines) allLines.push(line);
+		for (let i = 0; i < footerH; i++) allLines.push(footerLines[i]!);
+		while (allLines.length < height) allLines.push("");
+
+		// 4. Composite overlays into the rendered lines (before differential compare)
+		if (this.overlayStack.length > 0) {
+			allLines = this.compositeOverlays(allLines, width, height);
+		}
+
+		// Extract cursor position before applying line resets (marker must be found first)
+		const cursorPos = this.extractCursorPosition(allLines, height);
+
+		// 5. Flush to terminal
+		if (width !== this.displayWidth || height !== this.displayHeight) {
+			let buffer = "\x1b[?2026h";
+			buffer += "\x1b[2J\x1b[H";
+			buffer += this.applyLineResets(allLines).join("\r\n");
+			buffer += "\x1b[?2026l";
+			this.terminal.write(buffer);
+			this.displayWidth = width;
+			this.displayHeight = height;
+		} else {
+			this.flushDiff(allLines, scrollAnsi);
+		}
+
+		this.displayedLines = allLines;
+
+		// 6. Position hardware cursor for IME using absolute CUP
+		if (cursorPos) {
+			this.terminal.write(`\x1b[${cursorPos.row + 1};${cursorPos.col + 1}H`);
+			this.hardwareCursorRow = cursorPos.row;
+		}
+	}
+
+	/**
+	 * Flushes only the lines that changed since the last frame.
+	 */
+	private flushDiff(newLines: string[], prefix = ""): void {
+		if (this.stopped) return;
+
+		const chunks: string[] = ["\x1b[?2026h"];
+		if (prefix) chunks.push(prefix);
+		let lastWritten = -1;
+
+		for (let i = 0; i < newLines.length; i++) {
+			const newLine = newLines[i]!;
+			if (i < this.displayedLines.length && newLine === this.displayedLines[i]) continue;
+
+			// Go to line that needs updating
+			if (lastWritten === -1 || i !== lastWritten + 1) {
+				chunks.push(`\x1b[${i + 1};1H`);
+			} else {
+				chunks.push("\r\n");
+			}
+
+			// Do what `this.applyLineResets()`
+			if (!isImageLine(newLine)) {
+				chunks.push(normalizeTerminalOutput(newLine));
+				chunks.push(TUI.SEGMENT_RESET);
+			} else {
+				chunks.push(newLine);
+			}
+
+			// Clear everything after the cursor to remove stuff from previous renders
+			chunks.push("\x1b[K");
+
+			lastWritten = i;
+		}
+
+		if (lastWritten === -1) return;
+
+		chunks.push("\x1b[?2026l");
+		this.terminal.write(chunks.join(""));
 	}
 
 	/**
