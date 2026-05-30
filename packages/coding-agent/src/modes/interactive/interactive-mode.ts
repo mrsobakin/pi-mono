@@ -169,6 +169,22 @@ class ExpandableText extends Text implements Expandable {
 	}
 }
 
+class BuiltInHeader extends Container implements Expandable {
+	private readonly text: ExpandableText;
+
+	constructor(getCollapsedText: () => string, getExpandedText: () => string, expanded: boolean) {
+		super();
+		this.text = new ExpandableText(getCollapsedText, getExpandedText, expanded, 1, 0);
+		this.addChild(new Spacer(1));
+		this.addChild(this.text);
+		this.addChild(new Spacer(1));
+	}
+
+	setExpanded(expanded: boolean): void {
+		this.text.setExpanded(expanded);
+	}
+}
+
 type CompactionQueuedMessage = {
 	text: string;
 	mode: "steer" | "followUp";
@@ -673,18 +689,14 @@ export class InteractiveMode {
 				"dim",
 				`Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.`,
 			);
-			this.builtInHeader = new ExpandableText(
+			this.builtInHeader = new BuiltInHeader(
 				() => `${logo}\n${compactInstructions}\n${compactOnboarding}\n\n${onboarding}`,
 				() => `${logo}\n${expandedInstructions}\n\n${onboarding}`,
 				this.getStartupExpansionState(),
-				1,
-				0,
 			);
 
 			// Setup UI layout
-			this.headerContainer.addChild(new Spacer(1));
 			this.headerContainer.addChild(this.builtInHeader);
-			this.headerContainer.addChild(new Spacer(1));
 		} else {
 			// Minimal header when silenced
 			this.builtInHeader = new Text("", 0, 0);
